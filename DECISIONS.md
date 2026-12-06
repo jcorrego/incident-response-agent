@@ -105,3 +105,55 @@ valid control exercise the same server. The terminal state is reopened and must
 still refuse to create a report. CI runs these tests on both the resolved SDK and
 the declared 1.22.0 floor. This change does not add remote identity, mutation
 permissions, trace correlation or a release claim.
+
+## ADR-009: one durable deadline per investigation
+
+Per-attempt budgets do not bound an investigation across pauses and process
+restarts. Assign a finite epoch deadline at initial run creation, under SQLite's
+write lock. Commit this initial identity/deadline transaction before any tool
+read. Otherwise killing the process in its first read would roll back the start
+time and silently grant a fresh budget on restart. A separate write transaction
+then owns each stage as before. Even an unexpected first-stage exception now
+leaves the initial evidence-stage checkpoint and its deadline intact.
+
+The default budget is 60 seconds. `run_timeout` and CLI `--run-timeout` apply
+only to new identities. Existing runs keep their original deadline even if a
+caller requests a larger or smaller value. The state file and host clock are
+trusted local inputs, not model arguments. A wall clock survives restarts and
+machine reboots, unlike a persisted monotonic timestamp; a backward adjustment
+can extend the effective duration. This is not a security timer against a hostile
+host or someone who can edit SQLite.
+
+Read the current clock after obtaining the stage write lock, not before waiting
+for it. At `now >= deadline_at`, persist one terminal escalation without invoking
+the stage. Recheck after both a successful stage return and `ToolUnavailable`.
+If the deadline has passed, retain only the previous checkpoint and an escalation
+event, never the late update, report or retry. A pre-stage expiry does not consume
+an attempt; an executed late attempt does. Unexpected exceptions still propagate,
+with stage changes rolled back; the next advance enforces the saved deadline.
+Completed and escalated rows remain idempotent historical records after expiry.
+Replaying a completed report is not a new approval or a fresh investigation.
+
+The deadline bounds stage admission and acceptance, not wall-clock process exit.
+It cannot interrupt a hung synchronous read or prevent a second tool read inside
+an already admitted stage. MCP calls retain their independent request timeout.
+MCP startup and the first identity-lock wait occur before a new deadline exists;
+later pauses and lock waits consume it. SQLite's lock timeout remains independent.
+There is no background expiry job; an idle run is marked expired only when a
+worker next advances it. This increment adds no mutation permission or LLM call.
+
+Upgrade with all old workers stopped. Under a serialized additive migration, add
+a nullable `deadline_at` column. Never fabricate a start time for unfinished old
+rows: their next advance escalates with a missing-deadline reason and no tool
+read. Terminal legacy rows preserve their data, reason, trace and attempt count.
+An operator can review the old file and start a new synthetic run in another file.
+Mixed old/new workers are unsupported because old code lacks the deadline gate
+and uses positional inserts. Keep state synthetic-only and back up files before
+upgrading; migration is not a general schema-versioning or rollback framework.
+
+Tests cover exact expiry before every pending stage, acceptance just before expiry,
+unchanged budgets on retry/resume, late success/failure and final decisions,
+real CLI process restart, a real process killed during its first read, an unexpected
+first-read exception, a real competing SQLite lock, invalid budget input and
+legacy active/terminal migration. The existing CI runs them on the resolved MCP
+SDK and its declared floor; no external service or paid secret is required.

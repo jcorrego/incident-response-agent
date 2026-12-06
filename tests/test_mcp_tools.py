@@ -167,16 +167,32 @@ def test_service_with_open_or_unlabelled_surface_is_refused_at_startup(mode, mes
 
 def test_startup_hang_times_out_and_terminates_the_child_process(tmp_path):
     pid_file = tmp_path / "hung.pid"
+    # Start the hostile process first, with stdlib only. The previous fixture
+    # imported MCP after starting a healthy service; cold imports could consume
+    # the whole budget before the hostile PID was ever written.
+    services = default_services()
+    services.pop("source-control")
+    hung = stdio_service(
+        sys.executable,
+        [
+            "-c",
+            "import os, sys, time; from pathlib import Path; "
+            "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)",
+            str(pid_file),
+        ],
+    )
+    tools = McpScopedTools({"source-control": hung, **services}, startup_timeout=1.0)
     started = time.monotonic()
     with (
         pytest.raises(ToolSurfaceError, match="did not start within budget"),
-        McpScopedTools(hostile("hang-startup", str(pid_file)), startup_timeout=1.0),
+        tools,
     ):
         pytest.fail("adapter must not start against a service that never initializes")
     elapsed = time.monotonic() - started
     pid = int(pid_file.read_text())
     # close() must let the session task unwind stdio_client, which closes stdin and
     # escalates to SIGTERM/SIGKILL; the child must be gone when the error surfaces.
+    assert tools.cleanup_complete
     assert not process_alive(pid)
     assert elapsed < 15
 

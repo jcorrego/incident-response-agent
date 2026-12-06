@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -25,11 +26,13 @@ class IncidentOrchestrator:
         state_path: Path | str = ":memory:",
         max_attempts: int = 2,
         step_timeout: float = 5.0,
+        run_timeout: float = 60.0,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         if max_attempts < 1 or step_timeout <= 0:
             raise ValueError("max_attempts and step_timeout must be positive")
         self.tools = tools or ScopedTools()
-        self.store = CheckpointStore(state_path)
+        self.store = CheckpointStore(state_path, run_timeout=run_timeout, clock=clock)
         self.max_attempts = max_attempts
         self.step_timeout = step_timeout
         self.collector = EvidenceCollector()
