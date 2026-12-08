@@ -1,5 +1,6 @@
 import argparse
 import json
+import math
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -15,12 +16,20 @@ def main() -> None:
     parser.add_argument("--state", type=Path, default=Path("artifacts/runs.sqlite"))
     parser.add_argument("--step", action="store_true", help="Checkpoint one stage and exit")
     parser.add_argument(
+        "--run-timeout",
+        type=float,
+        default=60.0,
+        help="Persisted run budget in seconds for NEW runs only, default 60",
+    )
+    parser.add_argument(
         "--tools",
         choices=("local", "mcp"),
         default="local",
         help="local: in-process fixtures; mcp: separate read-only stdio MCP services",
     )
     args = parser.parse_args()
+    if not math.isfinite(args.run_timeout) or args.run_timeout <= 0:
+        parser.error("--run-timeout must be finite positive seconds")
 
     # ExitStack closes the MCP sessions and server processes on every exit path.
     with ExitStack() as stack:
@@ -29,12 +38,17 @@ def main() -> None:
             from .mcp_tools import McpScopedTools
 
             tools = stack.enter_context(McpScopedTools())
-        agent = IncidentOrchestrator(tools, state_path=args.state)
+        agent = IncidentOrchestrator(tools, state_path=args.state, run_timeout=args.run_timeout)
         if args.step:
             state = agent.advance(args.incident, args.service)
             print(
                 json.dumps(
-                    {"incident_id": state.incident_id, "stage": state.stage, "reason": state.reason}
+                    {
+                        "incident_id": state.incident_id,
+                        "stage": state.stage,
+                        "reason": state.reason,
+                        "deadline_at": state.deadline_at,
+                    }
                 )
             )
             if state.stage == "escalated":

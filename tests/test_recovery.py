@@ -186,7 +186,10 @@ def test_state_machine_rejects_skipped_and_unknown_transitions(tmp_path):
     for target in (Stage.COMPLETED, "unknown"):
         with pytest.raises(ValueError):
             store.advance("inc-042", "checkout-api", lambda _, target=target: (target, {}, {}), 2)
-        assert store.get("inc-042") is None
+        # Initial identity/deadline is durable before any stage executes, even
+        # when the stage raises or returns an invalid transition.
+        state = store.get("inc-042")
+        assert state.stage == Stage.EVIDENCE and state.data == {} and state.attempts == 0
 
 
 def test_missing_runbook_stops_without_report(tmp_path):

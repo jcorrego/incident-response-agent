@@ -94,6 +94,31 @@ own server process:
 
 The MCP report is identical to the in-process report, including source IDs.
 
+Each new run gets a persisted 60-second deadline, starting when its identity is
+first committed, after MCP startup if used. `--run-timeout` changes that budget
+for new runs only. Pauses between processes, stage work and subsequent lock waits
+consume the same budget. Neither a retry nor a different CLI value renews it.
+To exercise expiry across processes with a separate synthetic state file:
+
+```bash
+.venv/bin/incident-response-demo --state artifacts/deadline-demo.sqlite --run-timeout 2 --step
+sleep 3
+.venv/bin/incident-response-demo --state artifacts/deadline-demo.sqlite
+# Exits 2 with "run deadline exceeded" and creates no new report.
+```
+
+`--step` includes `deadline_at`, an epoch timestamp, in its JSON output. At or
+after that time, a pending run escalates before starting another stage. A stage
+that returns too late cannot checkpoint its result, including a final proposal.
+Expiry does not remove any report file from an earlier invocation; use distinct
+output paths when inspecting separate scenarios.
+
+The schema upgrade adds a nullable deadline column without changing saved data.
+**Stop old worker processes before upgrading.** An unfinished legacy run has no
+trustworthy start time and escalates without a new budget. Preserve its database
+for review and use a separate state file to start a new synthetic investigation.
+Legacy terminal runs remain unchanged.
+
 Use a separate `--state` file for a new demonstration of the same incident. The
 incident ID and service form an immutable run identity within one state file.
 `--step` commits one stage; normal invocation resumes until a report or escalation.
@@ -120,6 +145,9 @@ incident IDs stop immediately. No step executes a mutation.
 7. SDK-side output-schema failures stop on the first reply, even when the server
    would return valid evidence on retry. The terminal escalation survives reopening
    the checkpoint database, without copying SDK validation details into its reason.
+8. The deadline is durable before the first tool read. A real process killed in
+   that read cannot reset it. Exact-expiry, late-result, retry, migration and
+   competing SQLite lock tests prove the same boundary across resume.
 
 ## Recovery limits
 
@@ -129,8 +157,16 @@ Crash recovery may repeat the *current* read-only stage, never a completed stage
 In-process tools are synchronous methods: the five-second per-attempt elapsed
 budget discards a late result but cannot cancel a hung call. MCP calls have a
 client request timeout (two seconds by default), so a hung server is abandoned,
-though its process keeps running until the adapter closes. There is no global
-deadline, backoff scheduler, remote lease, or upstream idempotency key.
+though its process keeps running until the adapter closes. The persisted run
+deadline is a stage-admission and result-acceptance rule, not a hard process
+runtime limit. It does not interrupt an executing stage or stop a later tool call
+inside that stage. MCP startup and the initial identity-lock wait are outside the
+new run's budget. Lock acquisition retains SQLite's independent ten-second timeout.
+Expiry is recorded when a worker next advances, not by a background timer.
+It uses the trusted host wall clock so it survives restarts; backward clock changes
+can delay expiry. A completed report remains a historical result after its
+deadline, not a fresh investigation or authorization. There is no backoff scheduler,
+remote lease, or upstream idempotency key.
 The synthetic `incident_id` fields prove only a record-level mismatch, not whether
 two real sources genuinely contradict each other. Stored raw synthetic evidence is
 not encrypted or redacted; do not put real incident data in the database.

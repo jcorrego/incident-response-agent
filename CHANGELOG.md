@@ -1,8 +1,15 @@
 # Changelog
 
-No release tag has been published yet. Entries are grouped by merged work.
+No release tag has been published yet. Unreleased includes proposed work.
 
 ## Unreleased
+
+- Persist a global run deadline before the first read, without renewing it on
+  retries or resume. Reject expired stage admission and late results, including
+  final decisions. Expose a new-run-only `--run-timeout` CLI option.
+- Migrate SQLite additively. Active legacy runs without a deadline escalate for
+  review; historical terminal rows remain unchanged. Old workers must stop before
+  upgrade. Tests include a real first-read process kill and a competing write lock.
 
 - Fail closed on SDK-side output-schema validation errors instead of treating them
   as retryable transport failures. A valid second reply cannot erase a first
